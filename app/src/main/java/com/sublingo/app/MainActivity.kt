@@ -121,6 +121,7 @@ private fun App() {
     val prefs = remember { context.getSharedPreferences("settings", 0) }
     var apiKey by remember { mutableStateOf(prefs.getString("key", "") ?: "") }
     var lines by remember { mutableStateOf(listOf<Line>()) }
+    var aiKey by remember { mutableStateOf(prefs.getString("groq", "") ?: "") }
     var video by remember { mutableStateOf<Video?>(null) }
     var translated by remember { mutableStateOf<List<Line>?>(null) }
     var studyText by remember { mutableStateOf("") }
@@ -158,6 +159,16 @@ private fun App() {
             use(parseSubtitles(context.contentResolver.openInputStream(uri)!!.use { it.bufferedReader().readText() }))
             "File loaded: ${lines.size} lines."
         }.getOrElse { "Could not open the file: ${it.message}" }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            video = null; use(emptyList())
+            work("AI is listening to your video...") {
+                use(withContext(Dispatchers.IO) { aiCaptions(context, uri, aiKey.trim()) })
+                status = if (lines.isEmpty()) "No speech found." else "AI captions ready: ${lines.size} lines."
+            }
+        }
     }
 
     fun find() {
@@ -207,6 +218,12 @@ private fun App() {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (tab == 0) {
+                        Box1("AI captions from your video (free)") {
+                            OutlinedTextField(aiKey, { aiKey = it; prefs.edit().putString("groq", it).apply() }, Modifier.fillMaxWidth(),
+                                label = { Text("Free Groq API key (console.groq.com)") }, singleLine = true)
+                            Button({ picker.launch(arrayOf("video/*", "audio/*")) }, Modifier.fillMaxWidth(),
+                                enabled = aiKey.isNotBlank() && !busy) { Text("Choose video and generate captions") }
+                        }
                         Box1("Video link") {
                             OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), placeholder = { Text("Paste YouTube URL") },
                                 leadingIcon = { Icon(Icons.Default.Link, null) }, shape = RoundedCornerShape(14.dp), singleLine = true)
