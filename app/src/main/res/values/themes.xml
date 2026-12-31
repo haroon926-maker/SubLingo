@@ -1,0 +1,8 @@
+<resources>
+    <color name="navy">#101B3D</color>
+    <color name="icon_blue">#263E83</color>
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/navy</item>
+        <item name="android:statusBarColor">@color/navy</item>
+    </style>
+</resources>
