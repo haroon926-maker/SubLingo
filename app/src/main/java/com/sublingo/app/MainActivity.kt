@@ -97,14 +97,14 @@ private fun Box1(title: String, content: @Composable ColumnScope.() -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LanguagePicker(value: String, onPick: (String) -> Unit) {
+private fun LanguagePicker(value: String, onPick: (String) -> Unit, label: String = "Translate to", options: List<String> = languages.keys.toList()) {
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
-        OutlinedTextField(value, {}, readOnly = true, label = { Text("Translate to") },
+        OutlinedTextField(value, {}, readOnly = true, label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
             modifier = Modifier.menuAnchor().fillMaxWidth(), shape = RoundedCornerShape(12.dp))
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            languages.keys.forEach { DropdownMenuItem(text = { Text(it) }, onClick = { onPick(it); open = false }) }
+            options.forEach { DropdownMenuItem(text = { Text(it) }, onClick = { onPick(it); open = false }) }
         }
     }
 }
@@ -116,6 +116,11 @@ private fun App() {
     var tab by remember { mutableStateOf(0) }
     var url by remember { mutableStateOf("") }
     var language by remember { mutableStateOf("Urdu") }
+    var from by remember { mutableStateOf("Auto detect") }
+    var pasted by remember { mutableStateOf("") }
+    val prefs = remember { context.getSharedPreferences("settings", 0) }
+    var apiKey by remember { mutableStateOf(prefs.getString("key", "") ?: "") }
+    var lines by remember { mutableStateOf(listOf<Line>()) }
     var video by remember { mutableStateOf<Video?>(null) }
     var translated by remember { mutableStateOf<List<Line>?>(null) }
     var studyText by remember { mutableStateOf("") }
@@ -143,26 +148,39 @@ private fun App() {
         }
     }
 
+    fun use(newLines: List<Line>) {
+        lines = newLines; translated = null; result = ""
+        studyText = newLines.joinToString(" ") { it.text }
+    }
+
+    val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) status = runCatching {
+            use(parseSubtitles(context.contentResolver.openInputStream(uri)!!.use { it.bufferedReader().readText() }))
+            "File loaded: ${lines.size} lines."
+        }.getOrElse { "Could not open the file: ${it.message}" }
+    }
+
     fun find() {
         val id = videoId(url)
         if (id == null) { status = "Please enter a valid YouTube link."; return }
-        video = null; translated = null; result = ""; studyText = ""
+        video = null; use(emptyList())
         work("Finding video...") {
-            val v = withContext(Dispatchers.IO) { findVideo(id) }
+            val v = withContext(Dispatchers.IO) { findVideo(id, apiKey.trim()) }
             video = v
-            studyText = v.lines.joinToString(" ") { it.text }
-            status = if (v.lines.isEmpty()) "Video found, but YouTube gave no captions for it."
+            use(v.lines)
+            status = if (v.lines.isEmpty()) "Video found, but captions could not be fetched. Use an API key, import an SRT file or paste the text below."
                      else "Video found: ${v.lines.size} caption lines (${v.language})."
         }
     }
 
     fun translate() {
-        val v = video ?: return
+        val source = lines
+        if (source.isEmpty()) return
         work("Translating...") {
             val out = withContext(Dispatchers.IO) {
-                translateLines(v.lines.map { it.text }, languages.getValue(language)) { status = "Translating... $it%" }
+                translateLines(source.map { it.text }, languages[from] ?: "auto", languages.getValue(language)) { status = "Translating... $it%" }
             }
-            translated = v.lines.mapIndexed { i, l -> l.copy(text = out[i]) }
+            translated = source.mapIndexed { i, l -> l.copy(text = out[i]) }
             status = "Translated to $language."
         }
     }
@@ -201,27 +219,37 @@ private fun App() {
                                 Text(v.channel, color = Color.Gray, fontSize = 12.sp)
                             }
                         }
-                        video?.takeIf { it.lines.isNotEmpty() }?.let { v ->
-                            Box1("Subtitles") {
-                                LanguagePicker(language) { language = it; translated = null }
-                                Button({ translate() }, Modifier.fillMaxWidth(), enabled = !busy) {
-                                    Icon(Icons.Default.Translate, null); Spacer(Modifier.width(8.dp)); Text("Translate subtitles")
-                                }
-                                OutlinedButton({ save("original.srt", toSrt(v.lines)) }, Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download original (SRT)")
-                                }
-                                translated?.let { t ->
-                                    OutlinedButton({ save("translated_$language.srt", toSrt(t)) }, Modifier.fillMaxWidth()) {
-                                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download translated (SRT)")
-                                    }
-                                }
-                                OutlinedButton({ tab = 1 }, Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Default.School, null); Spacer(Modifier.width(8.dp)); Text("Study this video")
-                                }
+                        Box1("Subtitle language") {
+                            LanguagePicker(from, { from = it; translated = null }, "From", listOf("Auto detect") + languages.keys)
+                            LanguagePicker(language, { language = it; translated = null })
+                            val ready = lines.isNotEmpty()
+                            Button({ translate() }, Modifier.fillMaxWidth(), enabled = ready && !busy) {
+                                Icon(Icons.Default.Translate, null); Spacer(Modifier.width(8.dp)); Text("Translate subtitles")
                             }
-                            Box1("Preview") {
-                                (translated ?: v.lines).take(40).forEach { Text("${stamp(it.start).take(8)}  ${it.text}", fontSize = 14.sp) }
+                            OutlinedButton({ save("original.srt", toSrt(lines)) }, Modifier.fillMaxWidth(), enabled = ready) {
+                                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download original captions")
                             }
+                            OutlinedButton({ save("translated.srt", toSrt(translated.orEmpty())) }, Modifier.fillMaxWidth(), enabled = translated != null) {
+                                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download translated captions")
+                            }
+                            OutlinedButton({ save("subtitles.txt", toText(translated ?: lines)) }, Modifier.fillMaxWidth(), enabled = ready) {
+                                Text("Export as text (TXT)")
+                            }
+                            OutlinedButton({ tab = 1 }, Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.School, null); Spacer(Modifier.width(8.dp)); Text("Study")
+                            }
+                        }
+                        Box1("Add subtitles yourself") {
+                            OutlinedButton({ opener.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Import SRT / TXT file") }
+                            OutlinedTextField(pasted, { pasted = it }, Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 180.dp),
+                                placeholder = { Text("Or paste transcript text here") })
+                            Button({ use(parseSubtitles(pasted)); status = "${lines.size} lines added." },
+                                Modifier.fillMaxWidth(), enabled = pasted.isNotBlank() && !busy) { Text("Use this text") }
+                            OutlinedTextField(apiKey, { apiKey = it; prefs.edit().putString("key", it).apply() }, Modifier.fillMaxWidth(),
+                                label = { Text("getyoutubetext.com API key (optional)") }, singleLine = true)
+                        }
+                        if (lines.isNotEmpty()) Box1("Preview") {
+                            (translated ?: lines).take(40).forEach { Text("${stamp(it.start).take(8)}  ${it.text}", fontSize = 14.sp) }
                         }
                     } else {
                         Box1("Your text") {
@@ -243,7 +271,7 @@ private fun App() {
                             OutlinedButton({
                                 work("Translating...") {
                                     result = withContext(Dispatchers.IO) {
-                                        translateLines(result.split("\n"), languages.getValue(language)) {}.joinToString("\n")
+                                        translateLines(result.split("\n"), "auto", languages.getValue(language)) {}.joinToString("\n")
                                     }
                                     status = "Translated to $language."
                                 }

@@ -83,3 +83,26 @@ fun questions(text: String): String {
         keys.take(5).mapIndexed { i, k -> "${i + 1}. What does the text say about \"$k\"? Explain." }.joinToString("\n") +
         "\n\nANSWERS (blanks)\n" + blanks.mapIndexed { i, q -> "${i + 1}. ${q.second}" }.joinToString("\n")
 }
+
+// ---------- Import: reads SRT / VTT, or plain text (times are then estimated) ----------
+
+private val timeLine = Regex("(?:(\\d+):)?(\\d{1,2}):(\\d{2})[,.](\\d{1,3})\\s*-->\\s*(?:(\\d+):)?(\\d{1,2}):(\\d{2})[,.](\\d{1,3})")
+
+fun parseSubtitles(input: String): List<Line> {
+    val text = input.replace("\r", "").removePrefix("\uFEFF")
+    val timed = text.split(Regex("\n\\s*\n")).mapNotNull { block ->
+        val rows = block.split("\n")
+        val at = rows.indexOfFirst { timeLine.containsMatchIn(it) }
+        if (at < 0) return@mapNotNull null
+        val g = timeLine.find(rows[at])!!.groupValues
+        fun time(i: Int) = (g[i].toLongOrNull() ?: 0L) * 3600 + g[i + 1].toLong() * 60 + g[i + 2].toLong() +
+            g[i + 3].padEnd(3, '0').toLong() / 1000.0
+        val words = rows.drop(at + 1).joinToString(" ") { it.replace(Regex("<[^>]*>"), "").trim() }.trim()
+        if (words.isEmpty()) null else Line(time(1), time(5) - time(1), words)
+    }
+    if (timed.isNotEmpty()) return timed
+    return text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        .mapIndexed { i, s -> Line(i * 3.0, 3.0, s) }
+}
+
+fun toText(lines: List<Line>): String = lines.joinToString("\n") { it.text }
